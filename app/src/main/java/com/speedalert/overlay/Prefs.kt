@@ -65,6 +65,11 @@ class Prefs(context: Context) {
         Source.OSM -> null
     }
 
+    /** Show the road the app thinks you're on, under the bubble. */
+    var showRoadName: Boolean
+        get() = getB("showRoadName", true)
+        set(v) = putB("showRoadName", v)
+
     var overlayX: Int
         get() = sp.getInt("overlayX", 24)
         set(v) = sp.edit().putInt("overlayX", v).apply()

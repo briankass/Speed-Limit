@@ -15,8 +15,13 @@ A small Android app that floats a speed-limit bubble on top of Google Maps (or a
   - Roads with no data show `--`
 
 ## Sticking to your road
-Near intersections, GPS and map lookups sometimes pick up the cross street. The app keeps the
-road you're on unless you've actually turned (your heading changes) or several lookups in a row agree.
+The app works out which road you're on from the **path you've driven over the last
+~100 m** (using OpenStreetMap road shapes), not from a single GPS point. A cross street is
+only near one point of your path, while your road lines up with all of it.
+HERE/TomTom answers are checked against that road: if they name a different road that is
+also right there (a cross street), the answer is ignored. TomTom is asked about a point on
+the centre of your road, not the raw GPS point.
+Turn on **Show road name under the bubble** to see which road the app thinks you're on.
 
 ## Fixing a wrong limit
 If a limit is wrong (e.g. a street changed from 35 to 25), start the overlay, park on that road,

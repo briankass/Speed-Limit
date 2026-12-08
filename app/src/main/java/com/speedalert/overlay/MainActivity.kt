@@ -91,6 +91,11 @@ class MainActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, checked -> prefs.repeatWarning = checked }
         }
 
+        findViewById<MaterialSwitch>(R.id.roadNameSwitch).apply {
+            isChecked = prefs.showRoadName
+            setOnCheckedChangeListener { _, checked -> prefs.showRoadName = checked }
+        }
+
         testAlerts = AlertManager(this)
         findViewById<MaterialButton>(R.id.testButton).setOnClickListener {
             val a = testAlerts ?: return@setOnClickListener

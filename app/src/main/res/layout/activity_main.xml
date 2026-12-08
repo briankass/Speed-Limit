@@ -251,6 +251,12 @@
             android:layout_marginTop="8dp"
             android:text="Repeat speeding warning every 30 seconds" />
 
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/roadNameSwitch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Show road name under the bubble" />
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/testButton"
             style="?attr/materialButtonOutlinedStyle"

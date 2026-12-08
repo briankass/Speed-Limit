@@ -60,7 +60,8 @@ class OverlayService : Service(), LocationListener {
     private lateinit var alerts: AlertManager
     private lateinit var provider: SpeedLimitProvider
     private var online: OnlineLimitSource? = null
-    private var useOsm = true
+    /** Show OpenStreetMap limits (road shapes are always used to work out your road). */
+    private var useOsmLimits = true
     private lateinit var overlay: OverlayView
     private lateinit var locationManager: LocationManager
     private val handler = Handler(Looper.getMainLooper())
@@ -68,7 +69,10 @@ class OverlayService : Service(), LocationListener {
 
     // Road / limit state
     private var osmRoadKey: String? = null
-    private var osmRoadName: String? = null
+    private var osmWay: SpeedLimitProvider.Way? = null
+    private var osmMatch: SpeedLimitProvider.Match? = null
+    /** Your last few positions (oldest first), used to work out which road you're on. */
+    private val trace = ArrayDeque<Location>()
     private var candidateKey: String? = null
     private var candidateCount = 0
     private var osmLimit: Int? = null
@@ -156,8 +160,10 @@ class OverlayService : Service(), LocationListener {
         correctionList = corrections.load()
         corrections.listen(correctionsListener)
         val key = prefs.activeKey()
-        if (key != null) online = OnlineLimitSource(prefs.source, key)
-        useOsm = online == null || prefs.osmFallback
+        if (key != null) {
+            online = OnlineLimitSource(prefs.source, key) { road, lat, lon -> checkRoad(road, lat, lon) }
+        }
+        useOsmLimits = online == null || prefs.osmFallback
         overlay = OverlayView(this, prefs)
         overlay.show()
 
@@ -213,27 +219,29 @@ class OverlayService : Service(), LocationListener {
         }
         lastLocation = location
 
-        // GPS heading is only reliable when moving
-        val bearing = if (location.hasBearing() && (mph ?: 0.0) > 5.0) location.bearing else null
+        addToTrace(location)
 
-        if (useOsm) {
-            provider.onLocation(location.latitude, location.longitude)
-            if (location.accuracy <= 50f) {
-                updateRoad(provider.match(location.latitude, location.longitude, bearing, osmRoadKey))
-            }
+        // GPS heading is only reliable when moving; otherwise use the direction of your path
+        val bearing = if (location.hasBearing() && (mph ?: 0.0) > 5.0) location.bearing else traceBearing()
+
+        // Road shapes from OpenStreetMap tell us which road you're on
+        provider.onLocation(location.latitude, location.longitude)
+        if (location.accuracy <= 40f) {
+            updateRoad(provider.matchTrace(trace.toList(), bearing, osmRoadKey))
         }
-        online?.onLocation(location, bearing, mph)
+        val snapped = osmMatch?.takeIf { it.distanceM <= 25.0 }?.let { it.snapLat to it.snapLon }
+        online?.onLocation(location, bearing, mph, snapped)
 
         // Prefer HERE/TomTom; fall back to OpenStreetMap when it has nothing
         val onlineLimit = online?.limit
         var (limit, label) = when {
             onlineLimit != null -> onlineLimit to online!!.label
-            useOsm && osmLimit != null -> osmLimit to "OSM"
+            useOsmLimits && osmLimit != null -> osmLimit to "OSM"
             else -> null to (online?.label ?: "OSM")
         }
 
         // Your own corrections win over everything
-        val road = online?.road ?: osmRoadName
+        val road = osmWay?.label ?: online?.road
         corrections.find(correctionList, road, location.latitude, location.longitude)?.let {
             limit = it.mph
             label = "MINE"
@@ -247,21 +255,44 @@ class OverlayService : Service(), LocationListener {
         val offline = if (online != null) online!!.lastError != null else provider.isOffline
         overlay.setLimit(currentLimit, offline && currentLimit == null)
         overlay.setSource(label)
+        overlay.setRoad(if (prefs.showRoadName) road else null)
         overlay.setSpeed(mph)
         updateSpeeding(mph, now)
     }
 
+    private fun addToTrace(loc: Location) {
+        if (loc.accuracy > 40f) return
+        val last = trace.lastOrNull()
+        if (last != null && last.distanceTo(loc) < 4f) {
+            trace[trace.size - 1] = loc // stopped or crawling: just refresh the newest point
+            return
+        }
+        trace.addLast(loc)
+        // Keep ~the last 8 points, all within 150 m of where you are now
+        while (trace.size > 8 || (trace.size > 1 && trace.first().distanceTo(loc) > 150f)) {
+            trace.removeFirst()
+        }
+    }
+
+    /** Direction from the oldest to the newest trace point, if they're far enough apart. */
+    private fun traceBearing(): Float? {
+        if (trace.size < 2) return null
+        val a = trace.first()
+        val b = trace.last()
+        return if (a.distanceTo(b) >= 15f) a.bearingTo(b).let { (it + 360f) % 360f } else null
+    }
+
     /**
-     * Roads are compared by name, so the many pieces OpenStreetMap splits a road into
-     * count as one road (and a limit change along it shows right away). Switching to a
-     * differently named road needs 3 fixes in a row (~3 s) to agree, which filters out
-     * cross streets you pass at intersections.
+     * Switching to a different road needs 2 matches in a row to agree. Pieces of the
+     * same named road count as one road, so a limit change along it shows right away.
      */
     private fun updateRoad(match: SpeedLimitProvider.Match?) {
-        val key = match?.let { it.way.normName ?: "way:${it.way.id}" }
+        val key = match?.key
         if (key == osmRoadKey) {
             candidateKey = null
             candidateCount = 0
+            osmWay = match?.way
+            osmMatch = match
             osmLimit = match?.limitMph
             return
         }
@@ -269,12 +300,25 @@ class OverlayService : Service(), LocationListener {
             candidateKey = key
             candidateCount = 1
         }
-        if (candidateCount >= 3 || (osmRoadKey == null && key != null)) {
+        val needed = if (key == null) 4 else 2
+        if (candidateCount >= needed || (osmRoadKey == null && key != null)) {
             osmRoadKey = key
-            osmRoadName = match?.way?.name
+            osmWay = match?.way
+            osmMatch = match
             candidateKey = null
             candidateCount = 0
             osmLimit = match?.limitMph
+        }
+    }
+
+    /** Used by HERE/TomTom to check their answer is for the road you're on. */
+    private fun checkRoad(road: String?, lat: Double, lon: Double): OnlineLimitSource.Verdict {
+        val way = osmWay ?: return OnlineLimitSource.Verdict.UNKNOWN
+        return when {
+            way.nameMatches(road) -> OnlineLimitSource.Verdict.SAME_ROAD
+            provider.otherRoadNamedNearby(road, lat, lon, 60.0, osmRoadKey) ->
+                OnlineLimitSource.Verdict.CROSS_STREET
+            else -> OnlineLimitSource.Verdict.UNKNOWN
         }
     }
 
